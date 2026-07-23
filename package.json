@@ -1,0 +1,47 @@
+{
+  "name": "codex-meter-local",
+  "version": "1.7.1",
+  "description": "Codex Meter is a local-only Codex token usage dashboard grouped by project, session, day, and skill.",
+  "main": "src/codex-usage/server.js",
+  "bin": {
+    "codex-meter": "bin/codex-usage.js"
+  },
+  "files": [
+    "bin/codex-usage.js",
+    "src/codex-usage/",
+    "src/lib/codex-rollout-parser.js",
+    "LICENSE",
+    "README.md"
+  ],
+  "type": "commonjs",
+  "scripts": {
+    "start": "node bin/codex-usage.js",
+    "test": "node --test test/codex-workspace-usage.test.js",
+    "build:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1"
+  },
+  "dependencies": {},
+  "devDependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/weidaodeyinghuaji/codex-meter.git"
+  },
+  "homepage": "https://github.com/weidaodeyinghuaji/codex-meter#readme",
+  "bugs": {
+    "url": "https://github.com/weidaodeyinghuaji/codex-meter/issues"
+  },
+  "author": "weidaodeyinghuaji",
+  "keywords": [
+    "codex",
+    "token",
+    "usage",
+    "local",
+    "windows",
+    "openai-codex",
+    "usage-tracker",
+    "winforms"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
+}
