@@ -22,8 +22,6 @@
 
 Codex 本地会话中已经保存了 Token、项目目录和任务信息，但这些数据不容易直观看到。Codex Meter 把它们整理成一个轻量 Windows 应用：桌面上随时查看额度，完整面板中分析项目、会话、趋势和 Skill 使用情况。
 
-本项目由 [@weidaodeyinghuaji](https://github.com/weidaodeyinghuaji) 设计并完成 Codex 专用 Windows 二次开发、功能裁剪、界面重构和本地数据分析实现。项目基于 [mm7894215/TokenTracker](https://github.com/mm7894215/TokenTracker) 的 MIT 授权版本开发，并依法保留上游署名与第三方声明。
-
 ## 主要功能
 
 - **额度一眼看清**：显示 Codex 5 小时与 7 天剩余额度、重置时间和自动刷新状态。
