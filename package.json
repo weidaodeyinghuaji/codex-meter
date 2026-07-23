@@ -1,6 +1,6 @@
 {
   "name": "codex-meter-local",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "Codex Meter is a local-only Codex token usage dashboard grouped by project, session, day, and skill.",
   "main": "src/codex-usage/server.js",
   "bin": {

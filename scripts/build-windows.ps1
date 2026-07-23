@@ -31,6 +31,7 @@ $LegacyArtifacts = @(
     (Join-Path $Dist "CodexMeter-1.6.0-win-x64-portable.zip"),
     (Join-Path $Dist "CodexMeter-1.6.1-win-x64-portable.zip"),
     (Join-Path $Dist "CodexMeter-1.7.0-win-x64-portable.zip")
+    (Join-Path $Dist "CodexMeter-1.7.1-win-x64-portable.zip")
 )
 foreach ($Artifact in $LegacyArtifacts) {
     $FullPath = [System.IO.Path]::GetFullPath($Artifact)
@@ -93,7 +94,7 @@ if (Test-Path -LiteralPath $NodeLicense) {
     Copy-Item -LiteralPath $NodeLicense -Destination (Join-Path $Publish "LICENSE-Node.txt")
 }
 
-$Zip = Join-Path $Dist "CodexMeter-1.7.1-win-x64-portable.zip"
+$Zip = Join-Path $Dist "CodexMeter-1.8.0-win-x64-portable.zip"
 Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $Publish "*") -DestinationPath $Zip -CompressionLevel Optimal
 

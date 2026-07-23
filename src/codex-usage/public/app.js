@@ -9,7 +9,8 @@ const validViews = new Set(["overview", "projects", "skills"]);
 const requestedView = urlParams.get("view");
 const MARKET_SECTIONS = {
   recommended: { label: "官方推荐", title: "官方来源推荐", description: "技术厂商官方仓库中安装量靠前的 Skill", metric: "installs", metricLabel: "总安装", sourceRank: false },
-  github: { label: "GitHub 推荐", title: "GitHub 高星推荐", description: "SkillsMP 收录的 Codex 相关高星 GitHub Skill", metric: "stars", metricLabel: "GitHub Stars", sourceRank: false },
+  github: { label: "SkillsMP", title: "SkillsMP · Codex 高星来源", description: "从 SkillsMP 大目录搜索 Codex，并按 GitHub Stars 展示；不是安装量或质量评分", metric: "stars", metricLabel: "GitHub Stars", sourceRank: false },
+  everything: { label: "中文精选", title: "EverythingSkill · 中文精选热榜", description: "开源人工策展目录，按 GitHub Stars 排序；样本较小，不与安装榜混排", metric: "stars", metricLabel: "GitHub Stars", sourceRank: false },
   hot: { label: "实时热榜", title: "实时热榜", description: "最近 1 小时安装量及相对昨日同时段变化", metric: "hourlyInstalls", metricLabel: "近 1 小时" },
   trending: { label: "24 小时趋势", title: "24 小时趋势", description: "skills.sh 最近 24 小时安装趋势", metric: "periodInstalls", metricLabel: "24 小时安装" },
   weekly: { label: "每周下载", title: "每周下载量榜", description: "8 周活动数据中的最新一周安装量", metric: "weeklyInstalls", metricLabel: "最新周安装", sourceRank: false },
@@ -1200,13 +1201,38 @@ function renderMarketSearchResults(page) {
   page.appendChild(list);
 }
 
+function renderMarketSources(section, feed) {
+  const block = el("div", "market-source-block");
+  const intro = el("div", "market-source-intro");
+  intro.append(el("strong", "", "数据来源与可信度"), el("span", "", feed.methodology || "不同平台指标不可直接比较。"));
+  block.appendChild(intro);
+  const grid = el("div", "market-source-grid");
+  for (const source of feed.sources || []) {
+    const card = el("article", "market-source-card");
+    const head = el("div", "market-source-head");
+    const status = el("span", `market-source-status ${source.status === "online" ? "online" : "error"}`, source.status === "online" ? "可用" : "暂不可用");
+    head.append(el("strong", "", source.name), status);
+    const scope = el("span", "market-source-scope", source.scope || "公开目录");
+    const facts = el("div", "market-source-facts");
+    facts.append(el("span", "", `指标：${source.metric || "来源数据"}`), el("span", "", `可信度：${source.confidence || "中"}`));
+    const freshness = el("span", "market-source-freshness", source.freshness || "更新时间未提供");
+    const note = el("p", "", source.note || "请在安装前检查来源和代码。");
+    const open = actionButton(`打开 ${source.name}`, "external", () => openExternal(source.url), "toolbar-button market-source-link");
+    open.appendChild(el("span", "", "访问来源"));
+    card.append(head, scope, facts, freshness, note, open);
+    grid.appendChild(card);
+  }
+  block.appendChild(grid);
+  section.appendChild(block);
+}
+
 function renderMarketDiscovery(page) {
   const section = el("section", "card skills-list market-discovery");
   const header = el("div", "market-discovery-header");
   const heading = el("div", "market-discovery-title");
   const status = state.marketFeedStatus === "refreshing" ? "正在更新"
     : state.marketFeed?.fetchedAt ? `${state.marketFeed.stale ? "部分来源缓存" : "在线数据"} · ${formatDate(state.marketFeed.fetchedAt, true)}`
-      : "skills.sh + SkillsMP";
+      : "skills.sh + SkillsMP + EverythingSkill";
   heading.append(el("h2", "", "推荐与榜单"), el("p", "", status));
   const refresh = actionButton("刷新推荐与榜单", "refresh", () => void loadMarketFeed(true), "toolbar-button market-refresh");
   refresh.disabled = state.marketFeedStatus === "loading" || state.marketFeedStatus === "refreshing";
@@ -1251,6 +1277,7 @@ function renderMarketDiscovery(page) {
     warning.append(icon("clock", 15), el("span", "", "部分来源暂时不可用，已保留其余在线结果或最近缓存。"));
     section.appendChild(warning);
   }
+  renderMarketSources(section, state.marketFeed);
   const config = MARKET_SECTIONS[state.marketSection];
   const caption = el("div", "market-feed-caption");
   caption.append(el("strong", "", config.title), el("span", "", config.description));
@@ -1268,7 +1295,7 @@ function renderSkillMarket(page) {
   const notice = el("div", "estimate-notice");
   notice.append(icon("sparkles"));
   const copy = el("div");
-  copy.append(el("strong", "", "在线目录、推荐与榜单"), el("span", "", "数据来自 skills.sh 与 SkillsMP；程序只展示来源并复制 Codex 全局安装命令，不会自动执行第三方代码。"));
+  copy.append(el("strong", "", "在线目录、推荐与独立榜单"), el("span", "", "数据来自 skills.sh、SkillsMP 与 EverythingSkill；不同来源不混排，程序不会自动执行第三方代码。"));
   notice.appendChild(copy);
   page.appendChild(notice);
   const form = el("form", "skills-toolbar card market-toolbar");

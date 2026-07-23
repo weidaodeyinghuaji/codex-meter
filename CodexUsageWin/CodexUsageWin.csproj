@@ -9,7 +9,7 @@
     <AssemblyName>CodexMeter</AssemblyName>
     <RootNamespace>CodexUsageWin</RootNamespace>
     <ApplicationIcon>assets\app.ico</ApplicationIcon>
-    <Version>1.7.1</Version>
+    <Version>1.8.0</Version>
     <AssemblyTitle>Codex Meter</AssemblyTitle>
     <Description>Codex Meter</Description>
     <Product>Codex Meter</Product>

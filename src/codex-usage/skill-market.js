@@ -2,7 +2,9 @@
 
 const SKILLS_SH_BASE = "https://skills.sh";
 const SKILLS_MP_SEARCH = "https://skillsmp.com/api/v1/skills/search";
-const USER_AGENT = "Codex-Meter/1.5";
+const EVERYTHING_SKILL_BASE = "https://everythingskill.net";
+const EVERYTHING_SKILL_DATA = "https://raw.githubusercontent.com/iwanderleo/everythingskill.net/main/app/data/skills.json";
+const USER_AGENT = "Codex-Meter/1.8";
 const FEED_CACHE_MS = 5 * 60_000;
 const GITHUB_CACHE_MS = 60 * 60_000;
 const SEARCH_CACHE_MS = 60_000;
@@ -151,12 +153,45 @@ function normalizeSkillsMpResponse(payload) {
   }).filter(Boolean);
 }
 
+function normalizeEverythingSkillResponse(payload) {
+  const skills = Array.isArray(payload?.skills) ? payload.skills : Array.isArray(payload) ? payload : [];
+  const items = skills.map((skill) => {
+    const githubUrl = safeGithubUrl(skill.github);
+    const name = plainText(skill.nameZh || skill.name);
+    if (!githubUrl || !name || skill.githubStatus === 404) return null;
+    const pathParts = new URL(githubUrl).pathname.split("/").filter(Boolean);
+    const source = pathParts.slice(0, 2).join("/");
+    if (!source) return null;
+    return {
+      id: String(skill.id || `${source}/${skill.slug || name}`),
+      name,
+      skillId: plainText(skill.name || name),
+      source,
+      description: plainText(skill.summaryZh || skill.summary),
+      stars: Math.max(0, Number(skill.stars || 0)),
+      category: plainText(skill.category),
+      featured: Boolean(skill.featured),
+      provider: "EverythingSkill",
+      url: `${EVERYTHING_SKILL_BASE}/zh/skills/${encodeURIComponent(skill.slug || skill.id)}`,
+      githubUrl,
+      installCommand: `npx skills add ${quoteArgument(githubUrl)} -g -a codex -y`,
+    };
+  }).filter(Boolean)
+    .sort((left, right) => right.stars - left.stars || left.name.localeCompare(right.name, "zh-CN"));
+  return {
+    items,
+    total: items.length,
+    syncedAt: plainText(payload?.lastSyncedAt),
+  };
+}
+
 function createSkillMarketService(options = {}) {
   const fetchImpl = options.fetch || globalThis.fetch;
   const now = options.now || Date.now;
   const searchCache = new Map();
   let feedCache = null;
   let githubCache = null;
+  let everythingCache = null;
 
   async function request(url, type = "text") {
     const controller = new AbortController();
@@ -212,6 +247,18 @@ function createSkillMarketService(options = {}) {
     }
   }
 
+  async function everythingRecommendations() {
+    if (everythingCache && now() - everythingCache.at < GITHUB_CACHE_MS) return everythingCache.value;
+    try {
+      const value = normalizeEverythingSkillResponse(await request(EVERYTHING_SKILL_DATA, "json"));
+      everythingCache = { at: now(), value };
+      return value;
+    } catch (error) {
+      if (everythingCache) return everythingCache.value;
+      throw error;
+    }
+  }
+
   async function feed(force = false) {
     if (!force && feedCache && now() - feedCache.at < FEED_CACHE_MS) return feedCache.value;
 
@@ -222,8 +269,9 @@ function createSkillMarketService(options = {}) {
       request(`${SKILLS_SH_BASE}/hot`),
       request(`${SKILLS_SH_BASE}/official`),
       githubRecommendations(),
+      everythingRecommendations(),
     ]);
-    const names = ["总榜", "24 小时趋势", "实时热榜", "官方来源", "GitHub 推荐"];
+    const names = ["总榜", "24 小时趋势", "实时热榜", "官方来源", "SkillsMP", "EverythingSkill"];
     const errors = {};
     requests.forEach((result, index) => {
       if (result.status === "rejected") errors[names[index]] = result.reason?.message || "读取失败";
@@ -247,17 +295,21 @@ function createSkillMarketService(options = {}) {
     const hotRows = requests[2].status === "fulfilled"
       ? parseSkillLeaderboard(requests[2].value, "hot").slice(0, MAX_FEED_ITEMS) : [];
     const githubRows = requests[4].status === "fulfilled" ? requests[4].value : [];
+    const everythingValue = requests[5].status === "fulfilled" ? requests[5].value : null;
     const trending = trendingRows.length ? trendingRows : previous?.trending || [];
     const hot = hotRows.length ? hotRows : previous?.hot || [];
     const github = githubRows.length ? githubRows : previous?.github || [];
+    const everythingRows = everythingValue?.items?.slice(0, MAX_FEED_ITEMS) || [];
+    const everything = everythingRows.length ? everythingRows : previous?.everything || [];
 
-    if (![recommended, github, hot, trending, weekly, allTime].some((items) => items.length)) {
+    if (![recommended, github, everything, hot, trending, weekly, allTime].some((items) => items.length)) {
       throw new Error("在线 Skill 来源暂时都不可用");
     }
 
     const value = {
       recommended,
       github,
+      everything,
       hot,
       trending,
       weekly,
@@ -265,10 +317,43 @@ function createSkillMarketService(options = {}) {
       fetchedAt: new Date(now()).toISOString(),
       stale: Object.keys(errors).length > 0,
       errors,
+      methodology: "各来源按自身公开指标独立排序；安装量、GitHub Stars 与人工精选不可直接横向比较。榜单表示关注度，不等于质量或安全认证。",
       sources: [
-        { name: "skills.sh", url: "https://skills.sh", note: "安装量、官方来源与榜单" },
-        { name: "SkillsMP", url: "https://skillsmp.com/zh", note: "GitHub 高星 Codex 推荐" },
+        {
+          name: "skills.sh",
+          url: "https://skills.sh",
+          scope: "CLI 安装生态",
+          metric: "匿名安装遥测",
+          freshness: "页面实时/分钟级缓存",
+          confidence: "中高",
+          status: requests.slice(0, 4).some((result) => result.status === "fulfilled") ? "online" : "error",
+          note: "适合看安装热度；公开页面解析可能随站点改版变化，安装量不代表安全。",
+        },
+        {
+          name: "SkillsMP",
+          url: "https://skillsmp.com/zh",
+          scope: "约 233 万个公开 SKILL.md（平台自述）",
+          metric: "GitHub Stars / 来源检索",
+          freshness: "目录管道约每小时更新",
+          confidence: "中",
+          status: requests[4].status === "fulfilled" ? "online" : "error",
+          note: "适合大范围搜索和回溯 GitHub 来源；不是质量或安全认证。",
+        },
+        {
+          name: "EverythingSkill",
+          url: `${EVERYTHING_SKILL_BASE}/zh/rankings/hot`,
+          scope: `${everythingValue?.total || previous?.sourceStats?.everythingTotal || 77} 个开源中文/人格/职场精选`,
+          metric: "GitHub Stars",
+          freshness: everythingValue?.syncedAt ? `数据同步 ${everythingValue.syncedAt}` : "以开源数据集为准",
+          confidence: "中",
+          status: requests[5].status === "fulfilled" ? "online" : "error",
+          note: "开源人工策展目录，方向鲜明但样本较小；热榜实质为 GitHub Stars 排序。",
+        },
       ],
+      sourceStats: {
+        everythingTotal: everythingValue?.total || previous?.sourceStats?.everythingTotal || 0,
+        everythingSyncedAt: everythingValue?.syncedAt || previous?.sourceStats?.everythingSyncedAt || "",
+      },
     };
     feedCache = { at: now(), value };
     return value;
@@ -283,6 +368,7 @@ module.exports = {
   createSkillMarketService,
   getSkillFeed: defaultService.feed,
   normalizeSkillsMpResponse,
+  normalizeEverythingSkillResponse,
   parseCompactNumber,
   parseOfficialSources,
   parseSkillLeaderboard,

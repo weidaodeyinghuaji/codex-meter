@@ -12,6 +12,7 @@ const { buildSnapshot, WorkspaceUsageStore } = require("../src/codex-usage/works
 const { parseConfig, scanCodexComponents } = require("../src/codex-usage/codex-components");
 const { createCodexUsageServer } = require("../src/codex-usage/server");
 const {
+  normalizeEverythingSkillResponse,
   normalizeSkillsMpResponse,
   parseCompactNumber,
   parseOfficialSources,
@@ -296,6 +297,22 @@ test("Skill market parsers preserve leaderboard metrics and accept only GitHub r
   assert.equal(recommendations[0].description, "Codex helper");
   assert.equal(recommendations[0].stars, 1234);
   assert.match(recommendations[0].installCommand, /^npx skills add https:\/\/github\.com\//);
+
+  const everything = normalizeEverythingSkillResponse({
+    lastSyncedAt: "2026-07-20",
+    skills: [
+      { id: "one", slug: "one", name: "One.skill", nameZh: "技能一", summaryZh: "中文精选", github: "https://github.com/example/one", stars: 20 },
+      { id: "two", slug: "two", name: "Two.skill", github: "https://github.com/example/two", stars: 50 },
+      { id: "gone", slug: "gone", name: "Gone.skill", github: "https://github.com/example/gone", stars: 999, githubStatus: 404 },
+      { id: "unsafe", slug: "unsafe", name: "Unsafe.skill", github: "https://example.com/unsafe", stars: 1000 },
+    ],
+  });
+  assert.equal(everything.total, 2);
+  assert.equal(everything.syncedAt, "2026-07-20");
+  assert.equal(everything.items[0].name, "Two.skill");
+  assert.equal(everything.items[1].name, "技能一");
+  assert.equal(everything.items[1].provider, "EverythingSkill");
+  assert.match(everything.items[1].url, /^https:\/\/everythingskill\.net\/zh\/skills\//);
 });
 
 test("session resume, delete, limits and Skill search routes use injected local services", async () => {

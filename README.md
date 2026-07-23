@@ -30,7 +30,7 @@ Codex 本地会话中已经保存了 Token、项目目录和任务信息，但�
 - **项目与会话统计**：按真实工作目录聚合，支持搜索、排序、展开和 CSV/JSON 导出。
 - **继续或整理任务**：恢复 Codex 会话、复制路径、打开资源管理器和软删除会话。
 - **趋势与热力图**：查看每日趋势及最长 365 天活动热力图。
-- **Skill 管理**：查看本机 Skill、Plugin、MCP，并搜索在线市场、趋势榜和 GitHub 推荐。
+- **Skill 管理**：查看本机 Skill、Plugin、MCP，并分别浏览 skills.sh 安装榜、SkillsMP 大目录和 EverythingSkill 中文精选榜。
 - **活动状态动画**：根据本地 Codex 会话事件显示空闲、思考、工具执行和回复状态。
 - **本地优先**：不需要账号，不上传会话，不提供排行榜、成就或云同步。
 
@@ -55,7 +55,7 @@ Codex 本地会话中已经保存了 Token、项目目录和任务信息，但�
 ### 普通用户
 
 1. 打开 [Releases](https://github.com/weidaodeyinghuaji/codex-meter/releases/latest)。
-2. 下载 `CodexMeter-1.7.1-win-x64-portable.zip`。
+2. 下载最新的 `CodexMeter-*-win-x64-portable.zip`。
 3. 解压到普通文件夹，不要直接在 ZIP 内运行。
 4. 双击 `CodexMeter.exe`。
 5. 双击桌面卡片或使用托盘菜单打开完整面板。
@@ -98,7 +98,7 @@ Codex Meter 只读取本机 Codex 产生的数据：
 
 - Token 统计、项目分析和会话处理都在本机完成。
 - 不上传会话数据，不保存对话正文，不要求登录。
-- 在线 Skill 市场会访问 `skills.sh` 和 SkillsMP 的公开页面/API。
+- 在线 Skill 市场会访问 `skills.sh`、SkillsMP 和 EverythingSkill 的公开页面、API 或开源数据集。
 - 手动搜索时只发送搜索关键词，不发送本机 Codex 会话或用量。
 - 会话“删除”是软删除，文件移动到 `%USERPROFILE%\.codex-meter\trash`。
 
