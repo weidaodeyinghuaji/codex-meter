@@ -44,6 +44,11 @@ const state = {
   marketSection: Object.hasOwn(MARKET_SECTIONS, requestedMarketSection) ? requestedMarketSection : "recommended",
   limits: null,
   limitError: "",
+  costs: null,
+  quotaHistory: null,
+  exchangeRate: null,
+  costCurrency: localStorage.getItem("codex-cost-currency") === "CNY" ? "CNY" : "USD",
+  costError: "",
   refreshSeconds: Number(localStorage.getItem("codex-limit-refresh") || 15),
   sort: "usage",
   expanded: new Set(),
@@ -122,6 +127,30 @@ function formatTokens(value) {
 
 function exactTokens(value) {
   return Math.round(Number(value || 0)).toLocaleString("zh-CN");
+}
+
+function formatUsd(value, precise = false) {
+  const amount = Number(value || 0);
+  const digits = precise || Math.abs(amount) < .01 ? 4 : 2;
+  return `$${amount.toLocaleString("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function formatMoney(value, precise = false) {
+  const usd = Number(value || 0);
+  if (state.costCurrency === "CNY") {
+    const rate = Number(state.exchangeRate?.rate);
+    if (!Number.isFinite(rate) || rate <= 0) return "--";
+    const amount = usd * rate;
+    const digits = precise || Math.abs(amount) < .01 ? 4 : 2;
+    return `¥${amount.toLocaleString("zh-CN", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    })}`;
+  }
+  return formatUsd(usd, precise);
 }
 
 function formatCount(value) {
@@ -378,7 +407,7 @@ function renderPeriodControl() {
       state.range = value;
       state.showCustomRange = false;
       localStorage.setItem("codex-usage-range", value);
-      void load();
+      void Promise.all([load(), loadLimits()]);
     });
     wrapper.appendChild(button);
   }
@@ -416,7 +445,7 @@ function renderCustomRange() {
     localStorage.setItem("codex-usage-range", "custom");
     localStorage.setItem("codex-usage-from", from.value);
     localStorage.setItem("codex-usage-to", to.value);
-    void load();
+    void Promise.all([load(), loadLimits()]);
   });
   return panel;
 }
@@ -545,7 +574,7 @@ function renderOverview(data) {
   const left = el("aside", "overview-left");
   const right = el("div", "overview-right");
   left.append(renderSummaryRail(data), renderQuotaPanel(), renderHeatmap(data), renderTrend(data));
-  right.append(renderUsageHero(data), renderDailyDetails(data));
+  right.append(renderUsageHero(data), renderCostPanel(), renderDailyDetails(data));
   layout.append(left, right);
   page.append(layout);
   requestAnimationFrame(updateCountdowns);
@@ -591,6 +620,192 @@ function renderSummaryRail(data) {
   const footer = el("div", "summary-footer");
   footer.append(el("span", "", rangeLabel()), el("span", "", `${activeDays} 个活跃日`));
   card.appendChild(footer);
+  return card;
+}
+
+function renderCostPeriod(label, value, caption) {
+  const item = el("article", "cost-period");
+  item.append(
+    el("span", "cost-period-label", label),
+    el("strong", "", value ? formatMoney(value.totalUsd) : "--"),
+    el("small", "", caption),
+  );
+  return item;
+}
+
+function renderQuotaMemory() {
+  const history = state.quotaHistory;
+  const current = history?.current;
+  const previous = history?.previous;
+  const section = el("section", "quota-memory");
+  const head = el("div", "quota-memory-head");
+  head.append(
+    el("div", "", "7 天周期记忆"),
+    el("span", "", `${history?.records?.length || 0} 个周期记录`),
+  );
+  section.appendChild(head);
+
+  const grid = el("div", "quota-memory-grid");
+  const previousCard = el("article", "quota-memory-card previous");
+  previousCard.append(
+    el("span", "quota-memory-label", "上个完整周期"),
+    el("span", "quota-memory-period", previous
+      ? `${new Date(previous.cycleFrom).toLocaleDateString("zh-CN")} – ${new Date(previous.resetAt).toLocaleDateString("zh-CN")}`
+      : "尚无历史周期"),
+    el("strong", "", previous?.spentUsd != null ? formatMoney(previous.spentUsd) : "--"),
+    el("small", "", "本机实际 API 等价用量"),
+    el("p", "", previous?.estimatedTotalUsd != null
+      ? `上次记录的折算周总额 ≈ ${formatMoney(previous.estimatedTotalUsd)}${
+          previous.lowerUsd != null && previous.upperUsd != null
+            ? ` · 范围 ${formatMoney(previous.lowerUsd)}–${formatMoney(previous.upperUsd)}`
+            : ""
+        }`
+      : "该周期未记录到有效百分比，暂无总额估算"),
+  );
+
+  const currentCard = el("article", "quota-memory-card current");
+  const currentEstimate = current?.estimatedTotalUsd ?? history?.referenceTotalUsd;
+  currentCard.append(
+    el("span", "quota-memory-label", "当前周期"),
+    el("span", "quota-memory-period", current
+      ? `${new Date(current.cycleFrom).toLocaleDateString("zh-CN")} – ${new Date(current.resetAt).toLocaleDateString("zh-CN")}`
+      : "等待额度周期"),
+    el("strong", "", current?.spentUsd != null ? formatMoney(current.spentUsd) : "--"),
+    el("small", "", `本机已用${current?.usedPercent != null ? ` · 官方 ${current.usedPercent}%` : ""}`),
+    el("p", "", current?.estimatedTotalUsd != null
+      ? `当前折算周总额 ≈ ${formatMoney(current.estimatedTotalUsd)}${
+          current.lowerUsd != null && current.upperUsd != null
+            ? ` · 范围 ${formatMoney(current.lowerUsd)}–${formatMoney(current.upperUsd)}`
+            : ""
+        }`
+      : currentEstimate != null
+        ? `当前为 0%/数据不足 · 上期参考 ≈ ${formatMoney(currentEstimate)}`
+        : "开始产生有效用量后才可推算本周期总额"),
+  );
+  grid.append(previousCard, currentCard);
+  section.appendChild(grid);
+  if ((history?.records?.length || 0) > 2) {
+    const detail = document.createElement("details");
+    detail.className = "quota-memory-history";
+    detail.appendChild(el("summary", "", "查看更早的周期记录"));
+    const list = el("div", "quota-memory-list");
+    for (const row of history.records.slice(2, 10)) {
+      const item = el("div", "quota-memory-row");
+      item.append(
+        el("span", "", `${new Date(row.cycleFrom).toLocaleDateString("zh-CN")} – ${new Date(row.resetAt).toLocaleDateString("zh-CN")}`),
+        el("span", "", `实际 ${row.spentUsd != null ? formatMoney(row.spentUsd) : "--"}`),
+        el("strong", "", row.estimatedTotalUsd != null ? `估算 ${formatMoney(row.estimatedTotalUsd)}` : "未记录估算"),
+      );
+      list.appendChild(item);
+    }
+    detail.appendChild(list);
+    section.appendChild(detail);
+  }
+  section.appendChild(el(
+    "p",
+    "quota-memory-note",
+    "“实际用量”按完整周期日志精确统计；“折算周总额”是当时记录的 API 等价估算，不是官方现金额度。",
+  ));
+  return section;
+}
+
+function renderCostPanel() {
+  const card = el("section", "card cost-panel");
+  const costs = state.costs;
+  const head = el("div", "cost-panel-head");
+  const heading = el("div");
+  heading.append(
+    el("h2", "", "API 等价成本估算"),
+    el("p", "", "本地 Token 按对应模型的 OpenAI 标准 API 单价换算"),
+  );
+  const headActions = el("div", "cost-head-actions");
+  const currencySwitch = el("div", "currency-switch");
+  for (const currency of ["USD", "CNY"]) {
+    const button = el("button", state.costCurrency === currency ? "active" : "", currency);
+    button.type = "button";
+    button.disabled = currency === "CNY" && !Number(state.exchangeRate?.rate);
+    button.title = button.disabled ? "暂未取得 ECB 美元兑人民币汇率" : `切换为 ${currency}`;
+    button.addEventListener("click", () => {
+      state.costCurrency = currency;
+      localStorage.setItem("codex-cost-currency", currency);
+      render();
+    });
+    currencySwitch.appendChild(button);
+  }
+  headActions.append(currencySwitch, el("span", "estimate-badge", "API 等价估算 · 非实际账单"));
+  head.append(heading, headActions);
+  card.appendChild(head);
+  if (!costs) {
+    card.appendChild(emptyState("正在计算成本用量", state.costError || "正在按模型和 Token 类型重新汇总。"));
+    return card;
+  }
+
+  const cycle = el("div", "cost-cycle");
+  const cycleCopy = el("div", "cost-cycle-copy");
+  cycleCopy.append(
+    el("span", "", "当前 7 天额度周期"),
+    el("strong", "", costs.quotaCycle ? formatMoney(costs.quotaCycle.totalUsd) : "--"),
+    el("small", "", costs.quotaCycle
+      ? `周期起始日 ${costs.quotaCycle.from} · ${formatCountdown(costs.quotaCycle.resetAt)}后重算`
+      : "暂未取得 7 天额度重置时间"),
+  );
+  const composition = costs.quotaCycle || costs.sevenDays;
+  const weeklyUsed = Number(state.limits?.sevenDay?.usedPercent);
+  const weeklyEquivalent = costs.weeklyEquivalent;
+  const split = el("div", "cost-composition");
+  split.append(
+    el("span", "", `本机折算周总额 ${weeklyEquivalent ? `≈ ${formatMoney(weeklyEquivalent.totalUsd)}` : "--"}`),
+    el("span", "", weeklyEquivalent
+      ? `取整范围 ${formatMoney(weeklyEquivalent.lowerUsd)}–${formatMoney(weeklyEquivalent.upperUsd)} · 有限可信`
+      : "折算范围暂不可用"),
+    el("span", "", weeklyUsed >= 0
+      ? `官方额度 已用 ${weeklyUsed.toFixed(1).replace(/\.0$/, "")}% · 剩余 ${Math.max(0, 100 - weeklyUsed).toFixed(1).replace(/\.0$/, "")}%`
+      : "官方额度暂不可用"),
+    el("span", "", `输入 ${formatMoney(composition?.inputUsd, true)}`),
+    el("span", "", `缓存 ${formatMoney((composition?.cachedInputUsd || 0) + (composition?.cacheWriteUsd || 0), true)}`),
+    el("span", "", `输出 ${formatMoney(composition?.outputUsd, true)}`),
+  );
+  cycle.append(cycleCopy, split);
+  card.appendChild(cycle);
+  card.appendChild(renderQuotaMemory());
+
+  const periods = el("div", "cost-periods");
+  periods.append(
+    renderCostPeriod("近 7 天", costs.sevenDays, `${costs.sevenDays?.from || "--"} 至今`),
+    renderCostPeriod("近 30 天", costs.thirtyDays, `${costs.thirtyDays?.from || "--"} 至今`),
+    renderCostPeriod("近 90 天", costs.ninetyDays, `${costs.ninetyDays?.from || "--"} 至今`),
+    renderCostPeriod("累计估算", costs.allTime, `${formatTokens(costs.allTime?.pricedTokens)} 已定价 token`),
+  );
+  card.appendChild(periods);
+
+  const detail = document.createElement("details");
+  detail.className = "cost-detail";
+  const summary = el("summary", "", "查看当前范围的模型费用");
+  detail.appendChild(summary);
+  const modelList = el("div", "cost-model-list");
+  for (const row of costs.selected?.byModel || []) {
+    const item = el("div", "cost-model-row");
+    item.append(
+      el("span", "", row.model),
+      el("small", "", row.supported ? formatTokens(row.pricedTokens) : `${formatTokens(row.unpricedTokens)} 未定价 token`),
+      el("strong", "", row.supported ? formatMoney(row.totalUsd) : "--"),
+    );
+    modelList.appendChild(item);
+  }
+  if (!modelList.childElementCount) modelList.appendChild(el("span", "cost-empty", "当前范围没有可计算用量"));
+  detail.appendChild(modelList);
+  card.appendChild(detail);
+
+  const note = el("div", "cost-note");
+  note.append(
+    icon("sparkles", 14),
+    el("span", "", `本机折算周总额 = 当前额度周期内的本机 API 等价成本 ÷ 官方已用百分比；范围仅反映官方百分比取整误差。它不是官方现金额度，跨设备、云端任务、模型组合和 Fast 模式会造成额外偏差。${costs.pricing.note} 单价更新：${costs.pricing.asOf}${
+      state.costCurrency === "CNY" && state.exchangeRate?.asOf
+        ? ` · ECB USD/CNY ${Number(state.exchangeRate.rate).toFixed(4)}（${state.exchangeRate.asOf}）`
+        : ""
+    }`),
+  );
+  card.appendChild(note);
   return card;
 }
 
@@ -704,14 +919,17 @@ function renderDailyDetails(data) {
   const table = el("table", "data-table");
   const thead = el("thead");
   const headRow = el("tr");
-  for (const label of ["日期", "总计", "输入", "输出", "缓存", "推理"]) headRow.appendChild(el("th", "", label));
+  for (const label of ["日期", "总计", "输入", "输出", "缓存", "推理", "API 估算"]) headRow.appendChild(el("th", "", label));
   thead.appendChild(headRow);
   const tbody = el("tbody");
+  const dailyCosts = new Map((state.costs?.selected?.daily || []).map((row) => [row.day, row]));
   for (const row of rows) {
     const tr = el("tr");
     const cache = Number(row.cached_input_tokens || 0) + Number(row.cache_creation_input_tokens || 0);
     const values = [row.day, row.total_tokens, row.input_tokens, row.output_tokens, cache, row.reasoning_output_tokens];
     values.forEach((value, index) => tr.appendChild(el("td", index === 0 ? "table-date" : "table-number", index === 0 ? String(value) : exactTokens(value))));
+    const cost = dailyCosts.get(row.day);
+    tr.appendChild(el("td", "table-number table-cost", cost ? formatUsd(cost.totalUsd, true) : "--"));
     tbody.appendChild(tr);
   }
   table.append(thead, tbody);
@@ -1397,14 +1615,26 @@ function scheduleLimitRefresh() {
 
 async function loadLimits(force = false) {
   try {
-    const response = await fetch(`/api/limits${force ? "?refresh=1" : ""}`, { cache: "no-store" });
+    const params = new URLSearchParams(rangeParams().replace(/^\?/, ""));
+    if (force) params.set("refresh", "1");
+    const endpoint = isWidget ? `/api/limits${force ? "?refresh=1" : ""}` : `/api/costs?${params}`;
+    const response = await fetch(endpoint, { cache: "no-store" });
     const value = await response.json();
     if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
-    state.limits = value;
-    state.limitError = "";
+    if (isWidget) {
+      state.limits = value;
+    } else {
+      state.limits = value.limits;
+      state.costs = value.costs;
+      state.quotaHistory = value.quotaHistory;
+      state.exchangeRate = value.exchangeRate;
+      state.costError = "";
+    }
+    state.limitError = value.limitError || "";
     if (state.data && state.view === "overview") render();
   } catch (error) {
     state.limitError = `额度读取失败：${error.message}`;
+    if (!isWidget) state.costError = `费用估算失败：${error.message}`;
     if (state.data && state.view === "overview") render();
   } finally {
     scheduleLimitRefresh();
@@ -1431,12 +1661,14 @@ async function loadComponents(force = false) {
 
 async function load() {
   try {
+    const wasScanning = state.data?.status === "scanning";
     const response = await fetch(`/api/usage${rangeParams()}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     state.data = await response.json();
     render();
     clearTimeout(state.timer);
     if (state.data.status === "scanning") state.timer = setTimeout(load, 750);
+    else if (wasScanning) void loadLimits();
   } catch (error) {
     renderError(`读取失败：${error.message}`);
   }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace CodexUsageWin;
@@ -10,7 +11,10 @@ internal sealed class WidgetForm : Form
     private readonly Label _period = MakeLabel("近 30 天", 10, FontStyle.Regular);
     private readonly ActivityStatusIndicator _activity = new();
     private readonly QuotaStrip _quota = new();
+    private readonly CostStrip _cost = new();
     private readonly ContextMenuStrip _menu = new();
+    private readonly ToolStripMenuItem _usdMenu = new("美元（USD）");
+    private readonly ToolStripMenuItem _cnyMenu = new("人民币（CNY）");
     private Point _dragOrigin;
     private bool _dragging;
     private bool _allowClose;
@@ -21,7 +25,7 @@ internal sealed class WidgetForm : Form
     {
         Text = $"{AppIdentity.ProductName} · 桌面卡片";
         Width = 430;
-        Height = 322;
+        Height = 408;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
@@ -50,7 +54,8 @@ internal sealed class WidgetForm : Form
         _total.SetBounds(18, 84, 392, 58);
         _activity.SetBounds(20, 165, 390, 52);
         _quota.SetBounds(20, 243, 390, 63);
-        Controls.AddRange([logo, title, _period, kicker, _total, _activity, _quota]);
+        _cost.SetBounds(20, 323, 390, 68);
+        Controls.AddRange([logo, title, _period, kicker, _total, _activity, _quota, _cost]);
 
         _menu.BackColor = Color.White;
         _menu.ForeColor = Color.FromArgb(17, 17, 17);
@@ -61,10 +66,17 @@ internal sealed class WidgetForm : Form
 
         _menu.Items.Add("打开完整面板", null, (_, _) => OpenDashboardRequested?.Invoke());
         _menu.Items.Add("隐藏桌面卡片", null, (_, _) => Hide());
+        var currencyMenu = new ToolStripMenuItem("成本显示货币");
+        _usdMenu.Click += (_, _) => SetCurrency("USD");
+        _cnyMenu.Click += (_, _) => SetCurrency("CNY");
+        currencyMenu.DropDownItems.AddRange([_usdMenu, _cnyMenu]);
+        _menu.Items.Add(currencyMenu);
         _menu.Items.Add(new ToolStripSeparator());
         var hint = _menu.Items.Add("提示：双击卡片可打开面板");
         hint.Enabled = false;
         ContextMenuStrip = _menu;
+        _cost.CurrencyChanged += currency => SetCurrency(currency);
+        SetCurrency(LoadCurrency(), false);
 
         foreach (Control control in Controls)
         {
@@ -93,6 +105,7 @@ internal sealed class WidgetForm : Form
     {
         _total.Text = FormatTokens(snapshot.Totals.Total);
         _quota.UpdateLimits(snapshot.Limits);
+        _cost.UpdateCost(snapshot.Costs, snapshot.Limits?.SevenDay, snapshot.ExchangeRate);
     }
 
     public void UpdateActivity(CodexActivitySnapshot activity) => _activity.UpdateActivity(activity);
@@ -147,6 +160,35 @@ internal sealed class WidgetForm : Form
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         AppIdentity.DataFolder, "widget.json");
 
+    private static string CurrencyPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        AppIdentity.DataFolder, "currency.txt");
+
+    private static string LoadCurrency()
+    {
+        try
+        {
+            return File.ReadAllText(CurrencyPath).Trim().Equals("CNY", StringComparison.OrdinalIgnoreCase)
+                ? "CNY" : "USD";
+        }
+        catch { return "USD"; }
+    }
+
+    private void SetCurrency(string currency, bool save = true)
+    {
+        var normalized = currency.Equals("CNY", StringComparison.OrdinalIgnoreCase) ? "CNY" : "USD";
+        _cost.Currency = normalized;
+        _usdMenu.Checked = normalized == "USD";
+        _cnyMenu.Checked = normalized == "CNY";
+        if (!save) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CurrencyPath)!);
+            File.WriteAllText(CurrencyPath, normalized);
+        }
+        catch { }
+    }
+
     private void LoadLocation()
     {
         try
@@ -192,6 +234,7 @@ internal sealed class WidgetForm : Form
         using var divider = new Pen(Color.FromArgb(229, 229, 227));
         eventArgs.Graphics.DrawLine(divider, 20, 152, ClientSize.Width - 20, 152);
         eventArgs.Graphics.DrawLine(divider, 20, 228, ClientSize.Width - 20, 228);
+        eventArgs.Graphics.DrawLine(divider, 20, 311, ClientSize.Width - 20, 311);
     }
 
     private void ApplyRoundedRegion()
@@ -584,6 +627,153 @@ internal sealed class QuotaStrip : Control
     }
 
     private static GraphicsPath RoundedBar(Rectangle bounds, float radius)
+    {
+        var diameter = radius * 2;
+        var path = new GraphicsPath();
+        path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+}
+
+internal sealed class CostStrip : Control
+{
+    private readonly Font _titleFont = new("Segoe UI Variable Text", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+    private readonly Font _amountFont = new("Segoe UI Variable Display", 17F, FontStyle.Bold, GraphicsUnit.Point);
+    private readonly Font _metaFont = new("Segoe UI Variable Text", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+    private readonly Font _toggleFont = new("Segoe UI Variable Text", 8F, FontStyle.Bold, GraphicsUnit.Point);
+    private CostSummary? _costs;
+    private RateLimitWindow? _sevenDay;
+    private ExchangeRateInfo? _exchangeRate;
+    private string _currency = "USD";
+
+    public event Action<string>? CurrencyChanged;
+
+    public string Currency
+    {
+        get => _currency;
+        set
+        {
+            _currency = value.Equals("CNY", StringComparison.OrdinalIgnoreCase) ? "CNY" : "USD";
+            Invalidate();
+        }
+    }
+
+    public CostStrip()
+    {
+        BackColor = Color.White;
+        Cursor = Cursors.Hand;
+        AccessibleName = "本周期 API 等价成本，可切换美元或人民币";
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+    }
+
+    public void UpdateCost(CostSummary? costs, RateLimitWindow? sevenDay, ExchangeRateInfo? exchangeRate)
+    {
+        _costs = costs;
+        _sevenDay = sevenDay;
+        _exchangeRate = exchangeRate;
+        Invalidate();
+    }
+
+    protected override void OnMouseUp(MouseEventArgs eventArgs)
+    {
+        base.OnMouseUp(eventArgs);
+        if (eventArgs.Button != MouseButtons.Left || !ToggleBounds().Contains(eventArgs.Location)) return;
+        CurrencyChanged?.Invoke(eventArgs.X < ToggleBounds().Left + ToggleBounds().Width / 2 ? "USD" : "CNY");
+    }
+
+    protected override void OnPaint(PaintEventArgs eventArgs)
+    {
+        base.OnPaint(eventArgs);
+        var graphics = eventArgs.Graphics;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(Color.White);
+
+        TextRenderer.DrawText(graphics, "本周期已用 · API 等价", _titleFont,
+            new Rectangle(0, 0, 210, 21), Color.FromArgb(107, 107, 107),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        DrawToggle(graphics);
+
+        var period = _costs?.QuotaCycle ?? _costs?.SevenDays;
+        var amount = FormatAmount(period?.TotalUsd);
+        TextRenderer.DrawText(graphics, amount, _amountFont,
+            new Rectangle(0, 22, 184, 40), Color.FromArgb(17, 17, 17),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        var used = _sevenDay?.UsedPercent
+            ?? (_sevenDay?.RemainingPercent.HasValue == true ? 100d - _sevenDay.RemainingPercent.Value : null);
+        var equivalent = _costs?.WeeklyEquivalent;
+        var weeklyTotal = equivalent is null ? "周总额折算 --" : $"周总额折算 ≈ {FormatAmount(equivalent.TotalUsd)}";
+        TextRenderer.DrawText(graphics, weeklyTotal, _metaFont,
+            new Rectangle(188, 25, 202, 18), Color.FromArgb(53, 53, 53),
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        var detail = equivalent is not null
+            ? $"范围 {FormatAmount(equivalent.LowerUsd)}–{FormatAmount(equivalent.UpperUsd)}"
+            : used.HasValue
+                ? $"已用 {Math.Clamp(used.Value, 0d, 100d):0.#}% · 剩余 {Math.Clamp(100d - used.Value, 0d, 100d):0.#}%"
+            : "周额度暂不可用";
+        TextRenderer.DrawText(graphics, detail, _metaFont,
+            new Rectangle(188, 44, 202, 18), Color.FromArgb(125, 125, 125),
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+            | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _titleFont.Dispose();
+            _amountFont.Dispose();
+            _metaFont.Dispose();
+            _toggleFont.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private Rectangle ToggleBounds() => new(ClientSize.Width - 102, 0, 102, 22);
+
+    private void DrawToggle(Graphics graphics)
+    {
+        var bounds = ToggleBounds();
+        using var outer = RoundedRectangle(bounds, 11);
+        using var background = new SolidBrush(Color.FromArgb(245, 245, 243));
+        graphics.FillPath(background, outer);
+
+        var active = _currency == "CNY"
+            ? new Rectangle(bounds.Left + bounds.Width / 2, bounds.Top, bounds.Width / 2, bounds.Height)
+            : new Rectangle(bounds.Left, bounds.Top, bounds.Width / 2, bounds.Height);
+        using var activePath = RoundedRectangle(active, 11);
+        using var activeBrush = new SolidBrush(Color.FromArgb(17, 17, 17));
+        graphics.FillPath(activeBrush, activePath);
+
+        DrawToggleText(graphics, "USD", new Rectangle(bounds.Left, bounds.Top, bounds.Width / 2, bounds.Height), _currency == "USD");
+        DrawToggleText(graphics, "CNY", new Rectangle(bounds.Left + bounds.Width / 2, bounds.Top, bounds.Width / 2, bounds.Height), _currency == "CNY");
+    }
+
+    private void DrawToggleText(Graphics graphics, string text, Rectangle bounds, bool active)
+    {
+        TextRenderer.DrawText(graphics, text, _toggleFont, bounds,
+            active ? Color.White : Color.FromArgb(107, 107, 107),
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+            | TextFormatFlags.NoPadding);
+    }
+
+    private string FormatAmount(double? usd)
+    {
+        if (!usd.HasValue) return "--";
+        if (_currency == "CNY")
+        {
+            if (_exchangeRate?.Rate is not double rate) return "--";
+            return (usd.Value * rate).ToString("C2", CultureInfo.GetCultureInfo("zh-CN"));
+        }
+        return usd.Value.ToString("C2", CultureInfo.GetCultureInfo("en-US"));
+    }
+
+    private static GraphicsPath RoundedRectangle(Rectangle bounds, float radius)
     {
         var diameter = radius * 2;
         var path = new GraphicsPath();

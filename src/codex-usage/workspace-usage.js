@@ -7,9 +7,10 @@ const {
   listCodexSessionFiles,
   parseCodexRolloutFile,
 } = require("../lib/codex-rollout-parser");
+const { buildCostSummary } = require("./codex-cost");
 
-const CACHE_SCHEMA_VERSION = 4;
-const COMPATIBLE_CACHE_SCHEMAS = new Set([3, CACHE_SCHEMA_VERSION]);
+const CACHE_SCHEMA_VERSION = 6;
+const COMPATIBLE_CACHE_SCHEMAS = new Set([CACHE_SCHEMA_VERSION]);
 const TOKEN_FIELDS = [
   "input_tokens",
   "cached_input_tokens",
@@ -70,6 +71,8 @@ function compactParsedSession(parsed, stat) {
     turnCount: Number(parsed.turnCount || 0),
     totals: parsed.totals || emptyTotals(),
     dailyTotals: Array.isArray(parsed.dailyTotals) ? parsed.dailyTotals : [],
+    dailyModelTotals: Array.isArray(parsed.dailyModelTotals) ? parsed.dailyModelTotals : [],
+    timedModelTotals: Array.isArray(parsed.timedModelTotals) ? parsed.timedModelTotals : [],
     skills: Array.isArray(parsed.skillsBreakdown?.skill_rows)
       ? parsed.skillsBreakdown.skill_rows.map((row) => ({
           name: row.name,
@@ -364,6 +367,13 @@ class WorkspaceUsageStore {
       error: this.error,
       ...buildSnapshot(Array.from(this.cache.values()), { ...options, titles: this.titles }),
     };
+  }
+
+  costSummary(options = {}) {
+    return buildCostSummary(Array.from(this.cache.values()), {
+      ...options,
+      timeZone: this.timeZone,
+    });
   }
 
   latestRateLimits() {

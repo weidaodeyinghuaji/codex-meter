@@ -438,6 +438,8 @@ async function parseCodexRolloutFile(filePath, { fromIso, toIso, from = null, to
 
   const totals = emptyTotals();
   const dailyTotals = new Map();
+  const dailyModelTotals = new Map();
+  const timedModelTotals = [];
   const byTool = new Map(); // tool_name -> {name,calls,totals}
   const bySkill = new Map(); // skill_name -> {name,calls,totals}
   const byExecKind = new Map(); // kind -> stats
@@ -524,10 +526,17 @@ async function parseCodexRolloutFile(filePath, { fromIso, toIso, from = null, to
     if (!delta || delta.total_tokens <= 0) return;
     turnCount += 1;
 
+    const currentModel = model || provider || "unknown";
+    timedModelTotals.push({ timestamp, model: currentModel, ...delta });
     const day = timestampDayKey(timestamp, timeZoneContext);
     if (day) {
       if (!dailyTotals.has(day)) dailyTotals.set(day, emptyTotals());
       addInto(dailyTotals.get(day), delta);
+      const modelKey = `${day}\0${currentModel}`;
+      if (!dailyModelTotals.has(modelKey)) {
+        dailyModelTotals.set(modelKey, { day, model: currentModel, totals: emptyTotals() });
+      }
+      addInto(dailyModelTotals.get(modelKey).totals, delta);
     }
 
     const toolNames = pendingCalls
@@ -700,6 +709,10 @@ async function parseCodexRolloutFile(filePath, { fromIso, toIso, from = null, to
     dailyTotals: Array.from(dailyTotals.entries())
       .map(([day, value]) => ({ day, ...value }))
       .sort((a, b) => a.day.localeCompare(b.day)),
+    dailyModelTotals: Array.from(dailyModelTotals.values())
+      .map((row) => ({ day: row.day, model: row.model, ...row.totals }))
+      .sort((a, b) => a.day.localeCompare(b.day) || a.model.localeCompare(b.model)),
+    timedModelTotals,
     toolBreakdown: {
       tool_rows: finalizeToolRows(byTool),
     },

@@ -30,8 +30,14 @@ $LegacyArtifacts = @(
     (Join-Path $Dist "CodexMeter-1.5.4-win-x64-portable.zip"),
     (Join-Path $Dist "CodexMeter-1.6.0-win-x64-portable.zip"),
     (Join-Path $Dist "CodexMeter-1.6.1-win-x64-portable.zip"),
-    (Join-Path $Dist "CodexMeter-1.7.0-win-x64-portable.zip")
-    (Join-Path $Dist "CodexMeter-1.7.1-win-x64-portable.zip")
+    (Join-Path $Dist "CodexMeter-1.7.0-win-x64-portable.zip"),
+    (Join-Path $Dist "CodexMeter-1.7.1-win-x64-portable.zip"),
+    (Join-Path $Dist "CodexMeter-1.8.0-win-x64-portable.zip"),
+    (Join-Path $Dist "CodexMeter-1.9.0-win-x64-portable.zip"),
+    (Join-Path $Dist "CodexMeter-1.10.0-win-x64-portable.zip"),
+    (Join-Path $Dist "CodexMeter-1.10.1-win-x64-portable.zip"),
+    (Join-Path $Dist "CodexMeter-1.10.2-win-x64-portable.zip"),
+    (Join-Path $Dist "CodexMeter-1.10.3-win-x64-portable.zip")
 )
 foreach ($Artifact in $LegacyArtifacts) {
     $FullPath = [System.IO.Path]::GetFullPath($Artifact)
@@ -82,6 +88,9 @@ Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\server.js") -Destinatio
 Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\workspace-usage.js") -Destination (Join-Path $Server "src\codex-usage\workspace-usage.js")
 Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\codex-components.js") -Destination (Join-Path $Server "src\codex-usage\codex-components.js")
 Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\codex-rate-limits.js") -Destination (Join-Path $Server "src\codex-usage\codex-rate-limits.js")
+Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\codex-cost.js") -Destination (Join-Path $Server "src\codex-usage\codex-cost.js")
+Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\exchange-rate.js") -Destination (Join-Path $Server "src\codex-usage\exchange-rate.js")
+Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\quota-history.js") -Destination (Join-Path $Server "src\codex-usage\quota-history.js")
 Copy-Item -LiteralPath (Join-Path $Root "src\codex-usage\skill-market.js") -Destination (Join-Path $Server "src\codex-usage\skill-market.js")
 Copy-Item -Path (Join-Path $Root "src\codex-usage\public\*") -Destination (Join-Path $Server "src\codex-usage\public") -Recurse
 Copy-Item -LiteralPath (Join-Path $Root "src\lib\codex-rollout-parser.js") -Destination (Join-Path $Server "src\lib\codex-rollout-parser.js")
@@ -94,7 +103,7 @@ if (Test-Path -LiteralPath $NodeLicense) {
     Copy-Item -LiteralPath $NodeLicense -Destination (Join-Path $Publish "LICENSE-Node.txt")
 }
 
-$Zip = Join-Path $Dist "CodexMeter-1.8.0-win-x64-portable.zip"
+$Zip = Join-Path $Dist "CodexMeter-1.11.0-win-x64-portable.zip"
 Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $Publish "*") -DestinationPath $Zip -CompressionLevel Optimal
 

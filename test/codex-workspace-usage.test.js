@@ -9,6 +9,13 @@ const {
   parseCodexRolloutFile,
 } = require("../src/lib/codex-rollout-parser");
 const { buildSnapshot, WorkspaceUsageStore } = require("../src/codex-usage/workspace-usage");
+const {
+  buildCostSummary,
+  estimateUsageCost,
+  resolveModelPrice,
+} = require("../src/codex-usage/codex-cost");
+const { ExchangeRateReader, parseEcbRates } = require("../src/codex-usage/exchange-rate");
+const { QuotaHistoryStore, normalizeRecord } = require("../src/codex-usage/quota-history");
 const { parseConfig, scanCodexComponents } = require("../src/codex-usage/codex-components");
 const { createCodexUsageServer } = require("../src/codex-usage/server");
 const {
@@ -51,6 +58,11 @@ test("Codex parser keeps metadata and emits daily totals for cached range querie
       input_tokens: 100, cached_input_tokens: 20, output_tokens: 30,
       reasoning_output_tokens: 10, total_tokens: 160,
     }),
+    {
+      timestamp: "2026-06-02T10:00:01.000Z",
+      type: "turn_context",
+      payload: { cwd: dir, model: "gpt-5.6-terra" },
+    },
     tokenCount("2026-06-02T10:00:02.000Z", {
       input_tokens: 170, cached_input_tokens: 30, output_tokens: 50,
       reasoning_output_tokens: 20, total_tokens: 270,
@@ -64,8 +76,13 @@ test("Codex parser keeps metadata and emits daily totals for cached range querie
     });
     assert.equal(parsed.sessionId, "session-1");
     assert.equal(parsed.cwd, dir);
-    assert.equal(parsed.model, "gpt-5.5");
+    assert.equal(parsed.model, "gpt-5.6-terra");
     assert.equal(parsed.dailyTotals.length, 2);
+    assert.equal(parsed.dailyModelTotals.length, 2);
+    assert.equal(parsed.timedModelTotals.length, 2);
+    assert.equal(parsed.timedModelTotals[1].timestamp, "2026-06-02T10:00:02.000Z");
+    assert.equal(parsed.dailyModelTotals[0].model, "gpt-5.5");
+    assert.equal(parsed.dailyModelTotals[1].model, "gpt-5.6-terra");
     assert.equal(parsed.dailyTotals[0].total_tokens, 130);
     assert.equal(parsed.dailyTotals[1].total_tokens, 90);
 
@@ -76,7 +93,7 @@ test("Codex parser keeps metadata and emits daily totals for cached range querie
     });
     assert.equal(ranged.sessionId, "session-1");
     assert.equal(ranged.cwd, dir);
-    assert.equal(ranged.model, "gpt-5.5");
+    assert.equal(ranged.model, "gpt-5.6-terra");
     // Existing upstream range semantics count the first in-range cumulative
     // counter. The app's period views use dailyTotals from the all-time parse,
     // so they still report the precise 90-token delta for this day.
@@ -116,6 +133,132 @@ test("workspace snapshot groups sessions by project and applies a date range", (
   assert.equal(result.skills[0].totals.total_tokens, 54);
 });
 
+test("cost estimates use the session model and keep quota-cycle ranges separate", () => {
+  assert.equal(resolveModelPrice("gpt-5.6-terra").model, "gpt-5.6-terra");
+  assert.equal(resolveModelPrice("gpt-5.6-sol").model, "gpt-5.6-sol");
+  const estimate = estimateUsageCost({
+    input_tokens: 100_000,
+    cached_input_tokens: 200_000,
+    cache_creation_input_tokens: 0,
+    output_tokens: 10_000,
+  }, "gpt-5.6-terra");
+  assert.equal(estimate.totalUsd, 0.45);
+
+  const sessions = [{
+    model: "gpt-5.6-terra",
+    timedModelTotals: [
+      { timestamp: "2026-07-20T12:00:00.000Z", model: "gpt-5.6-terra", input_tokens: 100_000, cached_input_tokens: 200_000, output_tokens: 10_000 },
+      { timestamp: "2026-07-27T11:59:00.000Z", model: "gpt-5.6-terra", input_tokens: 50_000, cached_input_tokens: 0, output_tokens: 5_000 },
+      { timestamp: "2026-07-27T12:01:00.000Z", model: "gpt-5.6-terra", input_tokens: 150_000, cached_input_tokens: 0, output_tokens: 15_000 },
+    ],
+    dailyTotals: [
+      { day: "2026-07-20", input_tokens: 100_000, cached_input_tokens: 200_000, output_tokens: 10_000 },
+      { day: "2026-07-27", input_tokens: 200_000, cached_input_tokens: 0, output_tokens: 20_000 },
+    ],
+  }, {
+    model: "unknown-preview",
+    dailyTotals: [
+      { day: "2026-07-27", input_tokens: 5_000, output_tokens: 1_000 },
+    ],
+  }];
+  const result = buildCostSummary(sessions, {
+    now: "2026-07-28T12:00:00.000Z",
+    timeZone: "UTC",
+    sevenDay: { resetAt: "2026-08-03T12:00:00.000Z", windowMinutes: 10080, usedPercent: 25 },
+  });
+  assert.equal(result.sevenDays.totalUsd, 0.8);
+  assert.equal(result.thirtyDays.totalUsd, 1.25);
+  assert.equal(result.quotaCycle.from, "2026-07-27T12:00:00.000Z");
+  assert.equal(result.quotaCycle.totalUsd, 0.6);
+  assert.equal(result.quotaCycle.approximateStartDay, false);
+  assert.equal(result.weeklyEquivalent.totalUsd, 2.4);
+  assert.ok(result.weeklyEquivalent.lowerUsd < 2.4);
+  assert.ok(result.weeklyEquivalent.upperUsd > 2.4);
+});
+
+test("quota history keeps the previous cycle estimate and exact completed spend", async () => {
+  assert.equal(normalizeRecord({
+    resetAt: "2026-08-04T08:00:00.000Z",
+    estimatedTotalUsd: null,
+    lowerUsd: null,
+    upperUsd: null,
+  }).estimatedTotalUsd, null);
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "codex-quota-history-"));
+  const historyPath = path.join(home, "quota-history.json");
+  try {
+    const history = new QuotaHistoryStore({ quotaHistoryPath: historyPath });
+    history.record({
+      generatedAt: "2026-08-03T12:00:00.000Z",
+      quotaCycle: {
+        from: "2026-07-28T08:00:00.000Z",
+        resetAt: "2026-08-04T08:00:00.000Z",
+        totalUsd: 30,
+        approximateStartDay: false,
+      },
+      weeklyEquivalent: { totalUsd: 120, lowerUsd: 118, upperUsd: 122 },
+    }, { usedPercent: 25 });
+
+    const snapshot = history.record({
+      generatedAt: "2026-08-04T08:10:00.000Z",
+      quotaCycle: {
+        from: "2026-08-04T08:00:00.000Z",
+        resetAt: "2026-08-11T08:00:00.000Z",
+        totalUsd: 0,
+        approximateStartDay: false,
+      },
+      previousQuotaCycle: {
+        from: "2026-07-28T08:00:00.000Z",
+        resetAt: "2026-08-04T08:00:00.000Z",
+        totalUsd: 31.5,
+        approximateStartDay: false,
+      },
+      weeklyEquivalent: null,
+    }, { usedPercent: 0 });
+
+    assert.equal(snapshot.current.spentUsd, 0);
+    assert.equal(snapshot.previous.spentUsd, 31.5);
+    assert.equal(snapshot.previous.estimatedTotalUsd, 120);
+    assert.equal(snapshot.referenceTotalUsd, 120);
+
+    const restored = new QuotaHistoryStore({ quotaHistoryPath: historyPath });
+    assert.equal(restored.snapshot("2026-08-11T08:00:00.000Z").previous.estimatedTotalUsd, 120);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ECB cross-rate derives USD/CNY and falls back to the last cached value", async () => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-meter-fx-"));
+  const cachePath = path.join(cacheDir, "exchange-rate.json");
+  const parsed = parseEcbRates(`
+    <Cube time='2026-07-27'>
+      <Cube currency='USD' rate='1.1389'/>
+      <Cube currency='CNY' rate='7.7059'/>
+    </Cube>`);
+  assert.equal(parsed.asOf, "2026-07-27");
+  assert.equal(parsed.rate, 6.76609);
+
+  const reader = new ExchangeRateReader({
+    cachePath,
+    now: () => 1000,
+    fetchText: async () => `
+      <Cube time='2026-07-27'>
+        <Cube currency='USD' rate='1.1389'/>
+        <Cube currency='CNY' rate='7.7059'/>
+      </Cube>`,
+  });
+  assert.equal((await reader.read()).rate, 6.76609);
+
+  const offline = new ExchangeRateReader({
+    cachePath,
+    now: () => 1000 + 25 * 60 * 60 * 1000,
+    fetchText: async () => { throw new Error("offline"); },
+  });
+  const fallback = await offline.read();
+  assert.equal(fallback.rate, 6.76609);
+  assert.equal(fallback.stale, true);
+});
+
 test("skill inference supports Windows shell_command and context tool paths", () => {
   const names = extractSkillNamesFromFunctionCall({
     type: "function_call",
@@ -147,7 +290,7 @@ test("workspace store recovers from a corrupt cache and rewrites it atomically",
     await store.startScan(false);
     assert.equal(store.status, "ready");
     const cache = JSON.parse(await fs.readFile(cachePath, "utf8"));
-    assert.equal(cache.schema, 4);
+    assert.equal(cache.schema, 6);
     assert.deepEqual(cache.sessions, []);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
@@ -326,14 +469,22 @@ test("session resume, delete, limits and Skill search routes use injected local 
     status: "ready",
     startScan() {},
     snapshot() { return { status: "ready", totals: { total_tokens: 0 }, projects: [], daily: [], skills: [] }; },
+    costSummary(options) {
+      calls.push(["costs", options.from, options.sevenDay?.windowMinutes]);
+      return { sevenDays: { totalUsd: 1.23 } };
+    },
     findSession(id) { return id === session.sessionId ? { key: id, session } : null; },
     async deleteSession(id) { calls.push(["delete", id]); return { id, trashDir: "trash" }; },
   };
   const rateLimitReader = { async read(force) { calls.push(["limits", force]); return { fiveHour: { windowMinutes: 300 } }; } };
   const componentInventory = { read(force) { calls.push(["components", force]); return { counts: { plugins: 2, mcp: 1, skills: 3 } }; } };
+  const exchangeRateReader = { async read(force) { calls.push(["exchange", force]); return { rate: 6.76609, asOf: "2026-07-27" }; } };
+  const quotaHistoryStore = { record(costs) { return { current: null, previous: null, records: [], echoed: costs.sevenDays.totalUsd }; } };
   const { server } = createCodexUsageServer({
     store,
     rateLimitReader,
+    exchangeRateReader,
+    quotaHistoryStore,
     componentInventory,
     async resumeSession(value) { calls.push(["resume", value.sessionId]); },
     async searchSkills(query) { calls.push(["skills", query]); return [{ name: "frontend-design" }]; },
@@ -343,6 +494,10 @@ test("session resume, delete, limits and Skill search routes use injected local 
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     assert.equal((await fetch(`${base}/api/limits?refresh=1`)).status, 200);
+    const costs = await fetch(`${base}/api/costs?from=2026-07-01`).then((response) => response.json());
+    assert.equal(costs.costs.sevenDays.totalUsd, 1.23);
+    assert.equal(costs.exchangeRate.rate, 6.76609);
+    assert.equal(costs.quotaHistory.echoed, 1.23);
     const components = await fetch(`${base}/api/components?refresh=1`).then((response) => response.json());
     assert.equal(components.counts.skills, 3);
     assert.equal((await fetch(`${base}/api/sessions/${session.sessionId}/resume`, { method: "POST" })).status, 200);
@@ -353,6 +508,9 @@ test("session resume, delete, limits and Skill search routes use injected local 
     assert.equal(feed.hot[0].name, "find-skills");
     assert.deepEqual(calls, [
       ["limits", true],
+      ["limits", false],
+      ["exchange", false],
+      ["costs", "2026-07-01", undefined],
       ["components", true],
       ["resume", session.sessionId],
       ["delete", session.sessionId],
@@ -434,7 +592,9 @@ test("local server forwards date ranges and refresh requests to the store", asyn
     assert.deepEqual(usage.period, { from: "2026-07-01", to: "2026-07-16" });
     const refresh = await fetch(`http://127.0.0.1:${port}/api/refresh?full=1`, { method: "POST" });
     assert.equal(refresh.status, 202);
-    assert.deepEqual(refreshCalls, [true]);
+    const waitedRefresh = await fetch(`http://127.0.0.1:${port}/api/refresh?wait=1`, { method: "POST" });
+    assert.equal(waitedRefresh.status, 200);
+    assert.deepEqual(refreshCalls, [true, false]);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

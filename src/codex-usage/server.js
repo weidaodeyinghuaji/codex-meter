@@ -7,6 +7,8 @@ const path = require("path");
 const { spawn } = require("node:child_process");
 const { URL } = require("url");
 const { CodexComponentInventory } = require("./codex-components");
+const { ExchangeRateReader } = require("./exchange-rate");
+const { QuotaHistoryStore } = require("./quota-history");
 const { CodexRateLimitReader } = require("./codex-rate-limits");
 const { getSkillFeed, searchSkills } = require("./skill-market");
 const { WorkspaceUsageStore } = require("./workspace-usage");
@@ -72,6 +74,8 @@ function resumeSession(session) {
 function createCodexUsageServer(options = {}) {
   const store = options.store || new WorkspaceUsageStore(options);
   const rateLimitReader = options.rateLimitReader || new CodexRateLimitReader({ store });
+  const exchangeRateReader = options.exchangeRateReader || new ExchangeRateReader(options);
+  const quotaHistoryStore = options.quotaHistoryStore || new QuotaHistoryStore(options);
   const componentInventory = options.componentInventory || new CodexComponentInventory(options);
   const launchSession = options.resumeSession || resumeSession;
   const findSkills = options.searchSkills || searchSkills;
@@ -94,8 +98,14 @@ function createCodexUsageServer(options = {}) {
     }
 
     if (url.pathname === "/api/refresh" && req.method === "POST") {
-      void store.startScan(url.searchParams.get("full") === "1");
-      json(res, 202, { ok: true, status: store.status });
+      const scan = store.startScan(url.searchParams.get("full") === "1");
+      if (url.searchParams.get("wait") === "1") {
+        await scan;
+        json(res, 200, { ok: true, status: store.status });
+      } else {
+        void scan;
+        json(res, 202, { ok: true, status: store.status });
+      }
       return;
     }
 
@@ -105,6 +115,31 @@ function createCodexUsageServer(options = {}) {
       } catch (error) {
         json(res, 503, { error: error.message });
       }
+      return;
+    }
+
+    if (url.pathname === "/api/costs" && req.method === "GET") {
+      if (store.status === "idle") void store.startScan(false);
+      let limits = null;
+      let limitError = "";
+      try {
+        limits = await rateLimitReader.read(url.searchParams.get("refresh") === "1");
+      } catch (error) {
+        limitError = error.message;
+      }
+      const exchangeRate = await exchangeRateReader.read(url.searchParams.get("refresh") === "1");
+      const costs = store.costSummary({
+        from: url.searchParams.get("from"),
+        to: url.searchParams.get("to"),
+        sevenDay: limits?.sevenDay,
+      });
+      json(res, 200, {
+        limits,
+        limitError,
+        exchangeRate,
+        costs,
+        quotaHistory: quotaHistoryStore.record(costs, limits?.sevenDay),
+      });
       return;
     }
 

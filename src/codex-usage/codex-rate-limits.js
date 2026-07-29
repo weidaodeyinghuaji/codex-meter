@@ -164,7 +164,7 @@ function fetchCodexRateLimitsRpc(options = {}) {
 
     (async () => {
       const initialized = await request("initialize", {
-        clientInfo: { name: "codex-meter", version: "1.8.0" },
+        clientInfo: { name: "codex-meter", version: "1.11.0" },
       });
       if (!initialized || initialized.error) {
         finish({ limits: {}, message: "初始化 Codex 额度服务失败" });
